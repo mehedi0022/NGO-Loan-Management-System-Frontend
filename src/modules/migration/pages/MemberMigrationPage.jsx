@@ -11,10 +11,8 @@ import {
   HomeOutlined,
   InfoCircleOutlined,
   LockOutlined,
-  PlusCircleOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
-  SwapOutlined,
   TableOutlined,
   TeamOutlined,
   UnlockOutlined,
@@ -28,7 +26,6 @@ import {
   Checkbox,
   Col,
   DatePicker,
-  Divider,
   Form,
   Input,
   InputNumber,
@@ -37,6 +34,7 @@ import {
   Radio,
   Result,
   Row,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -77,10 +75,10 @@ import {
 const { Title, Text, Paragraph } = Typography;
 
 const CSV_HEADER_ROW =
-  "MemberID,FullName,FatherName,MotherName,MobileNumber,NidNumber,SomitiID,JoinDate,Village,PostOffice,Upazila,District,GeneralSavings,SpecialSavings,LoanPrincipal,LoanChargePercent,LoanInstallments,LoanInstallmentAmount,LoanFrequency,LoanDisburseDate,LoanFirstDueDate,LoanPaidInstallments,DpsMonthlyAmount,DpsDurationMonths,DpsInterestRate,DpsStartDate,DpsPaidInstallments";
+  "MemberID,FullName,FatherName,MotherName,MobileNumber,NidNumber,SomitiID,JoinDate,Village,PostOffice,Upazila,District,GeneralSavings,SpecialSavings,LoanPrincipal,LoanChargePercent,LoanInstallments,LoanInstallmentAmount,LoanFrequency,LoanDisburseDate,LoanFirstDueDate,LoanPaidInstallments,LoanPaidAmount,DpsMonthlyAmount,DpsDurationMonths,DpsInterestRate,DpsStartDate,DpsPaidInstallments,DpsPaidAmount";
 
 const CSV_SAMPLE_ROW =
-  "M-1001,Md. Rafiqul Islam,Abdul Gafur,Rahima Begum,01712345678,19851234567890123,,2024-01-15,Bhatpara,Bhatpara,Kushtia Sadar,Kushtia,5000,1000,50000,10,46,1200,WEEKLY,2025-06-01,2025-06-08,20,500,36,8,2025-01-01,10";
+  "M-1001,Md. Rafiqul Islam,Abdul Gafur,Rahima Begum,01712345678,19851234567890123,,2024-01-15,Bhatpara,Bhatpara,Kushtia Sadar,Kushtia,5000,1000,50000,10,46,1200,WEEKLY,2025-06-01,2025-06-08,,24500,500,36,8,2025-01-01,,5250";
 
 export function MemberMigrationPage() {
   const navigate = useNavigate();
@@ -90,6 +88,8 @@ export function MemberMigrationPage() {
   const [hasFatherAddress, setHasFatherAddress] = useState(false);
   const [hasGuarantor, setHasGuarantor] = useState(false);
   const [isCustomInstallment, setIsCustomInstallment] = useState(false);
+  const [loanPaidMode, setLoanPaidMode] = useState("amount");
+  const [dpsPaidMode, setDpsPaidMode] = useState("amount");
   const [loanScheduleModalOpen, setLoanScheduleModalOpen] = useState(false);
 
   const { data: statusData, isLoading: statusLoading } =
@@ -133,6 +133,8 @@ export function MemberMigrationPage() {
     Form.useWatch(["loan", "installmentCount"], singleForm) || 1;
   const loanPaidCount =
     Form.useWatch(["loan", "paidInstallments"], singleForm) || 0;
+  const loanPaidAmountInput =
+    Form.useWatch(["loan", "paidAmount"], singleForm);
   const customInstallmentAmount = Form.useWatch(
     ["loan", "customInstallmentAmount"],
     singleForm,
@@ -141,12 +143,16 @@ export function MemberMigrationPage() {
     Form.useWatch(["loan", "frequency"], singleForm) || "WEEKLY";
   const loanFirstDueDate = Form.useWatch(["loan", "firstDueDate"], singleForm);
 
+  const dpsFrequency =
+    Form.useWatch(["dps", "frequency"], singleForm) || "MONTHLY";
   const dpsInstallmentAmount =
     Form.useWatch(["dps", "installmentAmount"], singleForm) || 0;
   const dpsDurationMonths =
     Form.useWatch(["dps", "durationMonths"], singleForm) || 12;
   const dpsPaidCount =
     Form.useWatch(["dps", "paidInstallments"], singleForm) || 0;
+  const dpsPaidAmountInput =
+    Form.useWatch(["dps", "paidAmount"], singleForm);
 
   // Somities query for dropdown
   const { data: somitiesData } = useGetActiveSomitiesQuery();
@@ -165,7 +171,7 @@ export function MemberMigrationPage() {
   const [parsedRows, setParsedRows] = useState([]);
   const [batchResults, setBatchResults] = useState(null);
 
-  // Live Loan calculation preview with support for Auto / Manual Installment Mode
+  // Live Loan calculation preview with support for Auto / Manual Installment Mode & Partial Paid Amount
   const loanCalc = useMemo(() => {
     if (!includeLoan || loanPrincipal <= 0) return null;
     const calc = calculateLoanPreview({
@@ -180,24 +186,76 @@ export function MemberMigrationPage() {
     });
     if (!calc) return null;
 
-    const paidCount = Math.min(
-      Number(loanPaidCount) || 0,
-      calc.installmentCount,
-    );
-    let paidAmount = 0;
-    if (paidCount === calc.installmentCount) {
-      paidAmount = calc.totalPayable;
+    const totalPayableCents = Math.round(calc.totalPayable * 100);
+    let paidAmountCents = 0;
+    let paidCount = 0;
+    let partialCount = 0;
+    let partialAmount = 0;
+    let partialInstallmentNo = null;
+    let scheduleWithStatus;
+
+    if (loanPaidMode === "amount") {
+      const rawPaidCents = Math.max(
+        0,
+        Math.round((Number(loanPaidAmountInput) || 0) * 100),
+      );
+      paidAmountCents = Math.min(rawPaidCents, totalPayableCents);
+      let remainingToAllocate = paidAmountCents;
+
+      scheduleWithStatus = calc.schedule.map((row) => {
+        const rowCents = Math.round(Number(row.amount || 0) * 100);
+        const allocCents = Math.min(remainingToAllocate, rowCents);
+        remainingToAllocate -= allocCents;
+        const isFull = allocCents === rowCents && rowCents > 0;
+        const isPartial = allocCents > 0 && allocCents < rowCents;
+        const status = isFull ? "PAID" : isPartial ? "PARTIAL" : "PENDING";
+
+        if (isFull) paidCount += 1;
+        if (isPartial) {
+          partialCount += 1;
+          partialAmount = allocCents / 100;
+          partialInstallmentNo = row.installmentNo;
+        }
+
+        return {
+          ...row,
+          paidAmount: allocCents / 100,
+          rowRemaining: Math.max(0, (rowCents - allocCents) / 100),
+          status,
+        };
+      });
     } else {
-      paidAmount = paidCount * calc.regularInstallmentAmount;
+      paidCount = Math.min(
+        Math.max(0, Math.floor(Number(loanPaidCount) || 0)),
+        calc.installmentCount,
+      );
+      scheduleWithStatus = calc.schedule.map((row) => {
+        const rowCents = Math.round(Number(row.amount || 0) * 100);
+        const isFull = row.installmentNo <= paidCount;
+        const allocCents = isFull ? rowCents : 0;
+        paidAmountCents += allocCents;
+        return {
+          ...row,
+          paidAmount: allocCents / 100,
+          rowRemaining: isFull ? 0 : rowCents / 100,
+          status: isFull ? "PAID" : "PENDING",
+        };
+      });
     }
+
+    const paidAmount = paidAmountCents / 100;
     const remainingAmount = Math.max(
       0,
-      Math.round((calc.totalPayable - paidAmount) * 100) / 100,
+      (totalPayableCents - paidAmountCents) / 100,
     );
 
     return {
       ...calc,
+      schedule: scheduleWithStatus,
       paidCount,
+      partialCount,
+      partialAmount,
+      partialInstallmentNo,
       paidAmount,
       remainingAmount,
       remainingInstallments: Math.max(0, calc.installmentCount - paidCount),
@@ -211,19 +269,67 @@ export function MemberMigrationPage() {
     customInstallmentAmount,
     loanFrequency,
     loanFirstDueDate,
+    loanPaidMode,
+    loanPaidAmountInput,
     loanPaidCount,
   ]);
 
-  // Live DPS calculation preview
+  // Live DPS calculation preview with Partial Paid Amount support
   const dpsCalc = useMemo(() => {
     if (!includeDps || dpsInstallmentAmount <= 0) return null;
-    const totalPaid =
-      Math.min(dpsPaidCount, dpsDurationMonths) * dpsInstallmentAmount;
+    const totalInstallments =
+      dpsFrequency === "WEEKLY"
+        ? Math.round((dpsDurationMonths / 12) * 52)
+        : dpsDurationMonths;
+    const instCents = Math.round(Number(dpsInstallmentAmount) * 100);
+    const totalPrincipalCents = instCents * totalInstallments;
+
+    let totalPaidCents;
+    let paidCount = 0;
+    let partialAmount = 0;
+    let partialCount = 0;
+
+    if (dpsPaidMode === "amount") {
+      const rawPaidCents = Math.max(
+        0,
+        Math.round((Number(dpsPaidAmountInput) || 0) * 100),
+      );
+      totalPaidCents = Math.min(rawPaidCents, totalPrincipalCents);
+      if (instCents > 0) {
+        paidCount = Math.floor(totalPaidCents / instCents);
+        const remCents = totalPaidCents - paidCount * instCents;
+        if (remCents > 0) {
+          partialCount = 1;
+          partialAmount = remCents / 100;
+        }
+      }
+    } else {
+      paidCount = Math.min(
+        Math.max(0, Math.floor(Number(dpsPaidCount) || 0)),
+        totalInstallments,
+      );
+      totalPaidCents = paidCount * instCents;
+    }
+
     return {
-      totalPaid,
-      remainingInstallments: Math.max(0, dpsDurationMonths - dpsPaidCount),
+      totalInstallments,
+      totalPrincipal: totalPrincipalCents / 100,
+      totalPaid: totalPaidCents / 100,
+      remainingAmount: Math.max(0, (totalPrincipalCents - totalPaidCents) / 100),
+      paidCount,
+      partialCount,
+      partialAmount,
+      remainingInstallments: Math.max(0, totalInstallments - paidCount),
     };
-  }, [includeDps, dpsInstallmentAmount, dpsDurationMonths, dpsPaidCount]);
+  }, [
+    includeDps,
+    dpsFrequency,
+    dpsInstallmentAmount,
+    dpsDurationMonths,
+    dpsPaidMode,
+    dpsPaidAmountInput,
+    dpsPaidCount,
+  ]);
 
   // Handle Single Form Submit
   const handleSingleSubmit = async (values) => {
@@ -236,6 +342,30 @@ export function MemberMigrationPage() {
       message.error(
         loanCalc.customAmountError ||
           "Please enter a valid regular installment amount",
+      );
+      return;
+    }
+
+    if (
+      values.includeLoan &&
+      loanPaidMode === "amount" &&
+      loanCalc &&
+      Number(values.loan?.paidAmount || 0) > loanCalc.totalPayable
+    ) {
+      message.error(
+        `Loan paid amount cannot exceed total payable (${formatCurrency(loanCalc.totalPayable)})`,
+      );
+      return;
+    }
+
+    if (
+      values.includeDps &&
+      dpsPaidMode === "amount" &&
+      dpsCalc &&
+      Number(values.dps?.paidAmount || 0) > dpsCalc.totalPrincipal
+    ) {
+      message.error(
+        `DPS paid amount cannot exceed total DPS principal (${formatCurrency(dpsCalc.totalPrincipal)})`,
       );
       return;
     }
@@ -312,7 +442,9 @@ export function MemberMigrationPage() {
               disbursementDate:
                 values.loan?.disbursementDate.format("YYYY-MM-DD"),
               firstDueDate: values.loan?.firstDueDate.format("YYYY-MM-DD"),
-              paidInstallments: Number(values.loan?.paidInstallments || 0),
+              ...(loanPaidMode === "amount"
+                ? { paidAmount: Number(values.loan?.paidAmount || 0) }
+                : { paidInstallments: Number(values.loan?.paidInstallments || 0) }),
               purpose: values.loan?.purpose?.trim() || undefined,
             }
           : undefined,
@@ -325,7 +457,9 @@ export function MemberMigrationPage() {
               durationMonths: Number(values.dps?.durationMonths),
               interestRate: Number(values.dps?.interestRate || 0),
               startDate: values.dps?.startDate.format("YYYY-MM-DD"),
-              paidInstallments: Number(values.dps?.paidInstallments || 0),
+              ...(dpsPaidMode === "amount"
+                ? { paidAmount: Number(values.dps?.paidAmount || 0) }
+                : { paidInstallments: Number(values.dps?.paidInstallments || 0) }),
             }
           : undefined,
       };
@@ -337,6 +471,8 @@ export function MemberMigrationPage() {
       setHasFatherAddress(false);
       setHasGuarantor(false);
       setIsCustomInstallment(false);
+      setLoanPaidMode("amount");
+      setDpsPaidMode("amount");
     } catch (err) {
       message.error(
         err?.data?.message || err.message || "Failed to migrate member",
@@ -374,6 +510,18 @@ export function MemberMigrationPage() {
         return;
       }
 
+      const headerCols = lines[0]
+        .split(",")
+        .map((h) => h.trim().toLowerCase());
+      const headerMap = new Map(headerCols.map((h, idx) => [h, idx]));
+      const hasKnownHeaders =
+        headerMap.has("fullname") || headerMap.has("mobilenumber");
+
+      const getByHeader = (cols, key) => {
+        const idx = headerMap.get(key);
+        return idx !== undefined ? cols[idx] : undefined;
+      };
+
       const rows = [];
       // Skip header row
       for (let i = 1; i < lines.length; i++) {
@@ -402,13 +550,77 @@ export function MemberMigrationPage() {
           loanDisburseDate,
           loanFirstDueDate,
           loanPaidInstallments,
+          loanPaidAmountRaw,
           dpsMonthlyAmount,
           dpsDurationMonths,
           dpsInterestRate,
           dpsStartDate,
-          dpsPaidInstallments;
+          dpsPaidInstallments,
+          dpsPaidAmountRaw;
 
-        if (cols.length >= 27) {
+        if (hasKnownHeaders) {
+          memberId = getByHeader(cols, "memberid");
+          fullName = getByHeader(cols, "fullname");
+          fatherName = getByHeader(cols, "fathername");
+          motherName = getByHeader(cols, "mothername");
+          mobileNumber = getByHeader(cols, "mobilenumber");
+          nidNumber = getByHeader(cols, "nidnumber");
+          somitiId = getByHeader(cols, "somitiid");
+          joinDate = getByHeader(cols, "joindate");
+          village = getByHeader(cols, "village");
+          postOffice = getByHeader(cols, "postoffice");
+          upazila = getByHeader(cols, "upazila");
+          district = getByHeader(cols, "district");
+          generalSavings = getByHeader(cols, "generalsavings");
+          specialSavings = getByHeader(cols, "specialsavings");
+          loanPrincipal = getByHeader(cols, "loanprincipal");
+          loanChargePercent = getByHeader(cols, "loanchargepercent");
+          loanInstallments = getByHeader(cols, "loaninstallments");
+          loanInstallmentAmount = getByHeader(cols, "loaninstallmentamount");
+          loanFrequency = getByHeader(cols, "loanfrequency");
+          loanDisburseDate = getByHeader(cols, "loandisbursedate");
+          loanFirstDueDate = getByHeader(cols, "loanfirstduedate");
+          loanPaidInstallments = getByHeader(cols, "loanpaidinstallments");
+          loanPaidAmountRaw = getByHeader(cols, "loanpaidamount");
+          dpsMonthlyAmount = getByHeader(cols, "dpsmonthlyamount");
+          dpsDurationMonths = getByHeader(cols, "dpsdurationmonths");
+          dpsInterestRate = getByHeader(cols, "dpsinterestrate");
+          dpsStartDate = getByHeader(cols, "dpsstartdate");
+          dpsPaidInstallments = getByHeader(cols, "dpspaidinstallments");
+          dpsPaidAmountRaw = getByHeader(cols, "dpspaidamount");
+        } else if (cols.length >= 29) {
+          [
+            memberId,
+            fullName,
+            fatherName,
+            motherName,
+            mobileNumber,
+            nidNumber,
+            somitiId,
+            joinDate,
+            village,
+            postOffice,
+            upazila,
+            district,
+            generalSavings,
+            specialSavings,
+            loanPrincipal,
+            loanChargePercent,
+            loanInstallments,
+            loanInstallmentAmount,
+            loanFrequency,
+            loanDisburseDate,
+            loanFirstDueDate,
+            loanPaidInstallments,
+            loanPaidAmountRaw,
+            dpsMonthlyAmount,
+            dpsDurationMonths,
+            dpsInterestRate,
+            dpsStartDate,
+            dpsPaidInstallments,
+            dpsPaidAmountRaw,
+          ] = cols;
+        } else if (cols.length >= 27) {
           [
             memberId,
             fullName,
@@ -470,6 +682,15 @@ export function MemberMigrationPage() {
           loanInstallmentAmount = undefined;
         }
 
+        const parsedLoanPaidAmount =
+          loanPaidAmountRaw !== undefined && loanPaidAmountRaw !== ""
+            ? Number(loanPaidAmountRaw)
+            : undefined;
+        const parsedDpsPaidAmount =
+          dpsPaidAmountRaw !== undefined && dpsPaidAmountRaw !== ""
+            ? Number(dpsPaidAmountRaw)
+            : undefined;
+
         const isValid = Boolean(
           fullName &&
           fatherName &&
@@ -505,11 +726,19 @@ export function MemberMigrationPage() {
           loanDisburseDate: loanDisburseDate || undefined,
           loanFirstDueDate: loanFirstDueDate || undefined,
           loanPaidInstallments: Number(loanPaidInstallments || 0),
+          loanPaidAmount:
+            parsedLoanPaidAmount !== undefined && !Number.isNaN(parsedLoanPaidAmount)
+              ? parsedLoanPaidAmount
+              : undefined,
           dpsMonthlyAmount: Number(dpsMonthlyAmount || 0),
           dpsDurationMonths: Number(dpsDurationMonths || 36),
           dpsInterestRate: Number(dpsInterestRate || 8),
           dpsStartDate: dpsStartDate || undefined,
           dpsPaidInstallments: Number(dpsPaidInstallments || 0),
+          dpsPaidAmount:
+            parsedDpsPaidAmount !== undefined && !Number.isNaN(parsedDpsPaidAmount)
+              ? parsedDpsPaidAmount
+              : undefined,
           isValid,
         });
       }
@@ -578,7 +807,9 @@ export function MemberMigrationPage() {
                 disbursementDate:
                   r.loanDisburseDate || r.joinDate || "2025-01-01",
                 firstDueDate: r.loanFirstDueDate || r.joinDate || "2025-01-08",
-                paidInstallments: r.loanPaidInstallments,
+                ...(r.loanPaidAmount !== undefined
+                  ? { paidAmount: r.loanPaidAmount }
+                  : { paidInstallments: r.loanPaidInstallments }),
               }
             : undefined,
         dps:
@@ -588,7 +819,9 @@ export function MemberMigrationPage() {
                 durationMonths: r.dpsDurationMonths,
                 interestRate: r.dpsInterestRate,
                 startDate: r.dpsStartDate || r.joinDate || "2025-01-01",
-                paidInstallments: r.dpsPaidInstallments,
+                ...(r.dpsPaidAmount !== undefined
+                  ? { paidAmount: r.dpsPaidAmount }
+                  : { paidInstallments: r.dpsPaidInstallments }),
               }
             : undefined,
       })),
@@ -668,7 +901,9 @@ export function MemberMigrationPage() {
               ৳{r.loanPrincipal.toLocaleString()} ({r.loanInstallments} inst)
             </div>
             <div className="text-[11px] text-slate-500">
-              Paid: {r.loanPaidInstallments} inst
+              {r.loanPaidAmount !== undefined
+                ? `Paid: ৳${r.loanPaidAmount.toLocaleString()}`
+                : `Paid: ${r.loanPaidInstallments} inst`}
             </div>
           </div>
         ) : (
@@ -685,7 +920,9 @@ export function MemberMigrationPage() {
               ৳{r.dpsMonthlyAmount}/mo ({r.dpsDurationMonths}m)
             </div>
             <div className="text-[11px] text-slate-500">
-              Paid: {r.dpsPaidInstallments} inst
+              {r.dpsPaidAmount !== undefined
+                ? `Paid: ৳${r.dpsPaidAmount.toLocaleString()}`
+                : `Paid: ${r.dpsPaidInstallments} inst`}
             </div>
           </div>
         ) : (
@@ -739,15 +976,34 @@ export function MemberMigrationPage() {
       ),
     },
     {
+      title: "Paid",
+      dataIndex: "paidAmount",
+      key: "paidAmount",
+      render: (val) => (
+        <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+          {formatCurrency(val || 0)}
+        </span>
+      ),
+    },
+    {
       title: "Status",
       key: "status",
       render: (_, row) => {
-        const isPaid = row.installmentNo <= (loanPaidCount || 0);
-        return isPaid ? (
-          <Tag color="green" className="text-[11px] font-semibold">
-            PAID (Historical)
-          </Tag>
-        ) : (
+        if (row.status === "PAID") {
+          return (
+            <Tag color="green" className="text-[11px] font-semibold">
+              PAID (Historical)
+            </Tag>
+          );
+        }
+        if (row.status === "PARTIAL") {
+          return (
+            <Tag color="gold" className="text-[11px] font-semibold">
+              PARTIAL (Historical)
+            </Tag>
+          );
+        }
+        return (
           <Tag color="orange" className="text-[11px]">
             PENDING
           </Tag>
@@ -955,7 +1211,13 @@ export function MemberMigrationPage() {
                               <Tag color="green">
                                 {singleResult.loan.status}
                               </Tag>{" "}
-                              · Remaining:{" "}
+                              · Paid: ৳
+                              {(singleResult.loan.paidAmount || 0).toLocaleString()}{" "}
+                              ({singleResult.loan.paidInstallments} full
+                              {singleResult.loan.partialInstallments > 0
+                                ? `, ${singleResult.loan.partialInstallments} partial`
+                                : ""}
+                              ) · Remaining:{" "}
                               {singleResult.loan.remainingInstallments}{" "}
                               installments
                             </div>
@@ -968,7 +1230,12 @@ export function MemberMigrationPage() {
                                 {singleResult.dps.status}
                               </Tag>{" "}
                               · Total Deposited: ৳
-                              {singleResult.dps.totalPaid.toLocaleString()}
+                              {singleResult.dps.totalPaid.toLocaleString()} (
+                              {singleResult.dps.paidInstallments} full
+                              {singleResult.dps.partialInstallments > 0
+                                ? `, ${singleResult.dps.partialInstallments} partial`
+                                : ""}
+                              )
                             </div>
                           )}
                         </div>
@@ -1009,6 +1276,7 @@ export function MemberMigrationPage() {
                       disbursementDate: dayjs().subtract(2, "month"),
                       firstDueDate: dayjs().subtract(2, "month").add(7, "day"),
                       paidInstallments: 0,
+                      paidAmount: 0,
                     },
                     dps: {
                       frequency: "MONTHLY",
@@ -1017,6 +1285,7 @@ export function MemberMigrationPage() {
                       interestRate: 8,
                       startDate: dayjs().subtract(6, "month"),
                       paidInstallments: 0,
+                      paidAmount: 0,
                     },
                   }}
                 >
@@ -1211,6 +1480,7 @@ export function MemberMigrationPage() {
                           tooltip="Admission fee recorded historically"
                         >
                           <InputNumber
+                            style={{ width: "100%" }}
                             className="w-full rounded-lg"
                             prefix="৳"
                             min={0}
@@ -1524,6 +1794,7 @@ export function MemberMigrationPage() {
                               prefix="৳"
                               min={0}
                               precision={2}
+                              style={{ width: "100%" }}
                               className="w-full rounded-lg"
                               placeholder="0.00"
                             />
@@ -1539,6 +1810,7 @@ export function MemberMigrationPage() {
                               prefix="৳"
                               min={0}
                               precision={2}
+                              style={{ width: "100%" }}
                               className="w-full rounded-lg"
                               placeholder="0.00"
                             />
@@ -1583,7 +1855,7 @@ export function MemberMigrationPage() {
                     {includeLoan ? (
                       <>
                         <Row gutter={[16, 12]}>
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="Loan ID / Ref Code"
                               name={["loan", "loanId"]}
@@ -1596,7 +1868,7 @@ export function MemberMigrationPage() {
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="Principal Disbursed Amount"
                               name={["loan", "principalAmount"]}
@@ -1611,13 +1883,14 @@ export function MemberMigrationPage() {
                                 prefix="৳"
                                 min={1000}
                                 precision={2}
+                                style={{ width: "100%" }}
                                 className="w-full rounded-lg"
                                 placeholder="50000"
                               />
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="Loan Charge / Profit %"
                               name={["loan", "chargeValue"]}
@@ -1632,13 +1905,14 @@ export function MemberMigrationPage() {
                                 suffix="%"
                                 min={0}
                                 max={100}
+                                style={{ width: "100%" }}
                                 className="w-full rounded-lg"
                                 placeholder="10"
                               />
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="Total Installments"
                               name={["loan", "installmentCount"]}
@@ -1652,13 +1926,14 @@ export function MemberMigrationPage() {
                               <InputNumber
                                 min={1}
                                 max={300}
+                                style={{ width: "100%" }}
                                 className="w-full rounded-lg"
                                 placeholder="46"
                               />
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="Frequency"
                               name={["loan", "frequency"]}
@@ -1674,7 +1949,7 @@ export function MemberMigrationPage() {
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="Original Disbursement Date"
                               name={["loan", "disbursementDate"]}
@@ -1692,7 +1967,7 @@ export function MemberMigrationPage() {
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="First Due Date"
                               name={["loan", "firstDueDate"]}
@@ -1710,26 +1985,84 @@ export function MemberMigrationPage() {
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
-                            <Form.Item
-                              label="Already Paid Installments Count"
-                              name={["loan", "paidInstallments"]}
-                              rules={[
-                                {
-                                  required: true,
-                                  message:
-                                    "Paid installments count is required",
-                                },
-                              ]}
-                              extra="Installments 1 to N will be marked PAID automatically"
-                            >
-                              <InputNumber
-                                min={0}
-                                max={loanInstallmentCount}
-                                style={{ width: "100%" }}
-                                className="w-full rounded-lg"
+                          <Col xs={24} sm={12} md={8}>
+                            <div className="mb-1.5 flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-[13px] font-medium text-slate-700 dark:text-slate-200">
+                                {loanPaidMode === "amount"
+                                  ? "Already Paid Amount (৳)"
+                                  : "Already Paid Installments"}
+                              </span>
+                              <Segmented
+                                size="small"
+                                value={loanPaidMode}
+                                onChange={(mode) => {
+                                  setLoanPaidMode(mode);
+                                  if (mode === "count") {
+                                    singleForm.setFieldValue(
+                                      ["loan", "paidInstallments"],
+                                      loanCalc?.paidCount ?? 0,
+                                    );
+                                  } else {
+                                    singleForm.setFieldValue(
+                                      ["loan", "paidAmount"],
+                                      loanCalc?.paidAmount ?? 0,
+                                    );
+                                  }
+                                }}
+                                options={[
+                                  { label: "Amount (৳)", value: "amount" },
+                                  { label: "Count", value: "count" },
+                                ]}
                               />
-                            </Form.Item>
+                            </div>
+                            {loanPaidMode === "amount" ? (
+                              <Form.Item
+                                name={["loan", "paidAmount"]}
+                                rules={[
+                                  {
+                                    required: true,
+                                    message: "Paid amount is required",
+                                  },
+                                ]}
+                                extra={
+                                  loanCalc
+                                    ? loanCalc.partialCount > 0
+                                      ? `${loanCalc.paidCount} full inst + ${formatCurrency(loanCalc.partialAmount)} partial on #${loanCalc.partialInstallmentNo}`
+                                      : `${loanCalc.paidCount} full installments covered`
+                                    : "Supports full or partial payment amounts"
+                                }
+                              >
+                                <InputNumber
+                                  prefix="৳"
+                                  min={0}
+                                  max={loanCalc?.totalPayable}
+                                  precision={2}
+                                  style={{ width: "100%" }}
+                                  className="w-full rounded-lg"
+                                  placeholder="0.00"
+                                />
+                              </Form.Item>
+                            ) : (
+                              <Form.Item
+                                name={["loan", "paidInstallments"]}
+                                rules={[
+                                  {
+                                    required: true,
+                                    message:
+                                      "Paid installments count is required",
+                                  },
+                                ]}
+                                extra="Installments 1 to N will be marked PAID automatically"
+                              >
+                                <InputNumber
+                                  min={0}
+                                  max={loanInstallmentCount}
+                                  style={{ width: "100%" }}
+                                  className="w-full rounded-lg"
+                                  placeholder="0"
+                                />
+                              </Form.Item>
+                            )}
                           </Col>
 
                           {/* Custom Installment Control Panel */}
@@ -1919,7 +2252,11 @@ export function MemberMigrationPage() {
                                 <strong className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">
                                   {formatCurrency(loanCalc.paidAmount)}{" "}
                                   <span className="text-[10px] font-normal text-slate-500">
-                                    ({loanPaidCount} inst)
+                                    ({loanCalc.paidCount} full
+                                    {loanCalc.partialCount > 0
+                                      ? `, ${loanCalc.partialCount} partial`
+                                      : ""}
+                                    )
                                   </span>
                                 </strong>
                               </div>
@@ -1948,7 +2285,7 @@ export function MemberMigrationPage() {
                           }
                           open={loanScheduleModalOpen}
                           onCancel={() => setLoanScheduleModalOpen(false)}
-                          width={750}
+                          width={820}
                           footer={[
                             <Button
                               key="close"
@@ -1960,13 +2297,18 @@ export function MemberMigrationPage() {
                           ]}
                         >
                           <div className="py-2">
-                            <div className="mb-3 p-3 bg-slate-50 dark:bg-slate-900 rounded-lg text-xs flex justify-between items-center">
+                            <div className="mb-3 p-3 bg-slate-50 dark:bg-slate-900 rounded-lg text-xs flex justify-between items-center flex-wrap gap-2">
                               <div>
-                                Total: <strong>{formatCurrency(loanCalc?.totalPayable || 0)}</strong> · Installments:{" "}
+                                Total: <strong>{formatCurrency(loanCalc?.totalPayable || 0)}</strong> · Paid:{" "}
+                                <strong className="text-emerald-700">{formatCurrency(loanCalc?.paidAmount || 0)}</strong> · Installments:{" "}
                                 <strong>{loanCalc?.installmentCount || 0}</strong>
                               </div>
                               <div className="text-emerald-700 font-semibold">
-                                {loanPaidCount} Paid · {loanCalc?.remainingInstallments || 0} Remaining
+                                {loanCalc?.paidCount || 0} Paid
+                                {loanCalc?.partialCount > 0
+                                  ? ` · ${loanCalc.partialCount} Partial`
+                                  : ""}{" "}
+                                · {loanCalc?.remainingInstallments || 0} Remaining
                               </div>
                             </div>
                             <Table
@@ -2017,7 +2359,7 @@ export function MemberMigrationPage() {
                     {includeDps ? (
                       <>
                         <Row gutter={[16, 12]}>
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="DPS Number / Code"
                               name={["dps", "dpsNumber"]}
@@ -2029,7 +2371,7 @@ export function MemberMigrationPage() {
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="Monthly Installment Amount"
                               name={["dps", "installmentAmount"]}
@@ -2043,13 +2385,15 @@ export function MemberMigrationPage() {
                               <InputNumber
                                 prefix="৳"
                                 min={100}
+                                precision={2}
+                                style={{ width: "100%" }}
                                 className="w-full rounded-lg"
                                 placeholder="500"
                               />
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="Duration (Months)"
                               name={["dps", "durationMonths"]}
@@ -2063,13 +2407,14 @@ export function MemberMigrationPage() {
                               <InputNumber
                                 min={6}
                                 max={120}
+                                style={{ width: "100%" }}
                                 className="w-full rounded-lg"
                                 placeholder="36"
                               />
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="Interest Rate %"
                               name={["dps", "interestRate"]}
@@ -2078,13 +2423,14 @@ export function MemberMigrationPage() {
                                 suffix="%"
                                 min={0}
                                 max={30}
+                                style={{ width: "100%" }}
                                 className="w-full rounded-lg"
                                 placeholder="8"
                               />
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
+                          <Col xs={24} sm={12} md={8}>
                             <Form.Item
                               label="Original Start Date"
                               name={["dps", "startDate"]}
@@ -2102,23 +2448,82 @@ export function MemberMigrationPage() {
                             </Form.Item>
                           </Col>
 
-                          <Col xs={24} sm={12} md={6}>
-                            <Form.Item
-                              label="Already Paid Installments Count"
-                              name={["dps", "paidInstallments"]}
-                              rules={[
-                                {
-                                  required: true,
-                                  message: "Paid count is required",
-                                },
-                              ]}
-                            >
-                              <InputNumber
-                                min={0}
-                                max={dpsDurationMonths}
-                                className="w-full rounded-lg"
+                          <Col xs={24} sm={12} md={8}>
+                            <div className="mb-1.5 flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-[13px] font-medium text-slate-700 dark:text-slate-200">
+                                {dpsPaidMode === "amount"
+                                  ? "Already Paid Amount (৳)"
+                                  : "Already Paid Installments"}
+                              </span>
+                              <Segmented
+                                size="small"
+                                value={dpsPaidMode}
+                                onChange={(mode) => {
+                                  setDpsPaidMode(mode);
+                                  if (mode === "count") {
+                                    singleForm.setFieldValue(
+                                      ["dps", "paidInstallments"],
+                                      dpsCalc?.paidCount ?? 0,
+                                    );
+                                  } else {
+                                    singleForm.setFieldValue(
+                                      ["dps", "paidAmount"],
+                                      dpsCalc?.totalPaid ?? 0,
+                                    );
+                                  }
+                                }}
+                                options={[
+                                  { label: "Amount (৳)", value: "amount" },
+                                  { label: "Count", value: "count" },
+                                ]}
                               />
-                            </Form.Item>
+                            </div>
+                            {dpsPaidMode === "amount" ? (
+                              <Form.Item
+                                name={["dps", "paidAmount"]}
+                                rules={[
+                                  {
+                                    required: true,
+                                    message: "Paid amount is required",
+                                  },
+                                ]}
+                                extra={
+                                  dpsCalc
+                                    ? dpsCalc.partialCount > 0
+                                      ? `${dpsCalc.paidCount} full inst + ${formatCurrency(dpsCalc.partialAmount)} partial`
+                                      : `${dpsCalc.paidCount} full installments covered`
+                                    : "Supports full or partial payment amounts"
+                                }
+                              >
+                                <InputNumber
+                                  prefix="৳"
+                                  min={0}
+                                  max={dpsCalc?.totalPrincipal}
+                                  precision={2}
+                                  style={{ width: "100%" }}
+                                  className="w-full rounded-lg"
+                                  placeholder="0.00"
+                                />
+                              </Form.Item>
+                            ) : (
+                              <Form.Item
+                                name={["dps", "paidInstallments"]}
+                                rules={[
+                                  {
+                                    required: true,
+                                    message: "Paid count is required",
+                                  },
+                                ]}
+                              >
+                                <InputNumber
+                                  min={0}
+                                  max={dpsCalc?.totalInstallments || dpsDurationMonths}
+                                  style={{ width: "100%" }}
+                                  className="w-full rounded-lg"
+                                  placeholder="0"
+                                />
+                              </Form.Item>
+                            )}
                           </Col>
                         </Row>
 
@@ -2127,8 +2532,14 @@ export function MemberMigrationPage() {
                             Total Deposited So Far:{" "}
                             <strong className="text-purple-700">
                               ৳{dpsCalc.totalPaid.toLocaleString()} (
-                              {dpsPaidCount} installments)
+                              {dpsCalc.paidCount} full
+                              {dpsCalc.partialCount > 0
+                                ? `, ${dpsCalc.partialCount} partial`
+                                : ""}
+                              )
                             </strong>{" "}
+                            · Remaining Principal:{" "}
+                            <strong>৳{dpsCalc.remainingAmount.toLocaleString()}</strong>{" "}
                             · Remaining Installments:{" "}
                             <strong>{dpsCalc.remainingInstallments}</strong>
                           </div>
@@ -2163,6 +2574,8 @@ export function MemberMigrationPage() {
                             setHasFatherAddress(false);
                             setHasGuarantor(false);
                             setIsCustomInstallment(false);
+                            setLoanPaidMode("amount");
+                            setDpsPaidMode("amount");
                           }}
                           style={{ minWidth: 120 }}
                         >
